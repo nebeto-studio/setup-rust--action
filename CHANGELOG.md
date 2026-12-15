@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.1](https://github.com/nebeto-studio/setup-rust--action/compare/v1.3.0...v1.3.1) (2026-12-15)
+
+
+### Bug Fixes & Dependencies
+
+* **ci:** align action CI & release-please with org ruleset and bump cache v6.1.0 ([#10](https://github.com/nebeto-studio/setup-rust--action/issues/10)) ([84d7925](https://github.com/nebeto-studio/setup-rust--action/commit/84d7925a6980afe6b6b5b44d4ea81687f5218953))
+
+
+### CI/CD
+
+* pin GitHub Actions to 40-char commit SHAs ([#9](https://github.com/nebeto-studio/setup-rust--action/issues/9)) ([085cfe0](https://github.com/nebeto-studio/setup-rust--action/commit/085cfe0289da0ae3e3f54d077f9aa07d833e4808))
+
 ## [1.3.0](https://github.com/nebetoxyz/setup-rust--action/compare/v1.2.0...v1.3.0) (2025-04-20)
 
 
