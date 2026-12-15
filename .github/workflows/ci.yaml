@@ -1,0 +1,153 @@
+name: "CI — Validate Reusable Workflows"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly static security & lint audit every Monday at 06:00 UTC
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci--${{ github.workflow }}--${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  validate-yaml:
+    name: "Validate Workflow YAML & Schema"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate YAML syntax, SHA pinning, and workflow_call contracts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || pip3 install --quiet pyyaml
+          python3 - <<'PY'
+          import glob
+          import os
+          import re
+          import subprocess
+          import sys
+          import yaml
+
+          SHA_PIN_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+
+          files = sorted(glob.glob(".github/workflows/*.yaml") + glob.glob(".github/workflows/*.yml"))
+          if not files:
+              print("No workflow files found!", file=sys.stderr)
+              sys.exit(1)
+
+          errors = 0
+
+          def get_on_block(data):
+              return data.get("on") if "on" in data else data.get(True)
+
+          def check_uses_sha(node, path, loc=""):
+              global errors
+              if isinstance(node, dict):
+                  if "uses" in node and isinstance(node["uses"], str):
+                      ref = node["uses"].strip()
+                      if not ref.startswith("./") and not ref.startswith("docker://"):
+                          if not SHA_PIN_RE.match(ref):
+                              print(f"ERROR: {path}{loc}: action '{ref}' must be pinned to a 40-char commit SHA", file=sys.stderr)
+                              errors += 1
+                  for k, v in node.items():
+                      check_uses_sha(v, path, f"{loc}.{k}")
+              elif isinstance(node, list):
+                  for i, item in enumerate(node):
+                      check_uses_sha(item, path, f"{loc}[{i}]")
+
+          for path in files:
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      data = yaml.safe_load(f)
+                  if not isinstance(data, dict):
+                      print(f"ERROR: {path} did not parse to a YAML mapping", file=sys.stderr)
+                      errors += 1
+                      continue
+                  on_block = get_on_block(data)
+                  if path.startswith(".github/workflows/_"):
+                      if not isinstance(on_block, dict) or "workflow_call" not in on_block:
+                          print(f"ERROR: Reusable workflow {path} must define on.workflow_call", file=sys.stderr)
+                          errors += 1
+                          continue
+                  check_uses_sha(data.get("jobs", {}), path)
+                  print(f"OK: {path}")
+              except Exception as exc:
+                  print(f"ERROR: {path}: {exc}", file=sys.stderr)
+                  errors += 1
+
+          # Anti-breaking-change guard for @v1 reusable workflow_call contracts on PRs
+          if os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("BASE_REF"):
+              base_ref = f"origin/{os.environ['BASE_REF']}"
+              for path in files:
+                  if not path.startswith(".github/workflows/_"):
+                      continue
+                  res = subprocess.run(
+                      ["git", "show", f"{base_ref}:{path}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if res.returncode != 0:
+                      continue  # New reusable workflow
+                  old_data = yaml.safe_load(res.stdout) or {}
+                  with open(path, "r", encoding="utf-8") as f:
+                      new_data = yaml.safe_load(f) or {}
+                  old_inputs = ((get_on_block(old_data) or {}).get("workflow_call") or {}).get("inputs") or {}
+                  new_inputs = ((get_on_block(new_data) or {}).get("workflow_call") or {}).get("inputs") or {}
+
+                  for name, old_spec in old_inputs.items():
+                      if name not in new_inputs:
+                          print(f"ERROR: Breaking @v1 contract in {path}: input '{name}' was removed", file=sys.stderr)
+                          errors += 1
+                      elif old_spec.get("type") != new_inputs[name].get("type"):
+                          print(f"ERROR: Breaking @v1 contract in {path}: input '{name}' changed type", file=sys.stderr)
+                          errors += 1
+
+                  for name, new_spec in new_inputs.items():
+                      if name not in old_inputs and new_spec.get("required") is True and "default" not in new_spec:
+                          print(f"ERROR: Breaking @v1 contract in {path}: new required input '{name}' has no default", file=sys.stderr)
+                          errors += 1
+
+          if errors:
+              sys.exit(1)
+          print(f"Validated {len(files)} workflow file(s) with 0 errors.")
+          PY
+
+      - name: Run actionlint + shellcheck
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
+          echo "${ACTIONLINT_SHA256}  /tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint -color
+
+      - name: Run zizmor security audit
+        env:
+          ZIZMOR_VERSION: "1.33.1"
+          ZIZMOR_SHA256: "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/zizmor.tar.gz
+          echo "${ZIZMOR_SHA256}  /tmp/zizmor.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/zizmor-bin
+          tar -xzf /tmp/zizmor.tar.gz -C /tmp/zizmor-bin
+          ZIZMOR_BIN="$(find /tmp/zizmor-bin -type f -name zizmor | head -n 1)"
+          "${ZIZMOR_BIN}" --offline --pedantic .github/workflows

@@ -1,0 +1,71 @@
+name: "Release — Release Please & Moving Major Tag"
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please--${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: "Release Please"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Required to create GitHub releases and update moving major tags
+      pull-requests: write # Required by release-please to open and update release PRs
+    steps:
+      - name: Create GitHub App token for Google Release Please
+        id: release_app_token
+        if: vars.NEBETO_CI_APP_CLIENT_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.NEBETO_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NEBETO_CI_APP_PRIVATE_KEY }}
+          owner: nebeto-studio
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Run Google Release Please
+        id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.release_app_token.outputs.token || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Checkout repository for moving major tag update
+        if: steps.release.outputs.release_created == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Update moving major tag (v${MAJOR})
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          MAJOR: ${{ steps.release.outputs.major }}
+          TAG_NAME: ${{ steps.release.outputs.tag_name }}
+          PUSH_TOKEN: ${{ steps.release_app_token.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAJOR}" ] || [ -z "${TAG_NAME}" ]; then
+            echo "ERROR: Missing major ('${MAJOR}') or tag_name ('${TAG_NAME}') output from release-please" >&2
+            exit 1
+          fi
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${PUSH_TOKEN}" | base64 | tr -d '\n')"
+          git config user.name "nebeto-ci[bot]"
+          git config user.email "nebeto-ci[bot]@users.noreply.github.com"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch origin "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
+          git tag -f -a "v${MAJOR}" -m "Moving major tag v${MAJOR} -> ${TAG_NAME}" "${TAG_NAME}^{commit}"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin --force "refs/tags/v${MAJOR}"
+          echo "Updated moving major tag v${MAJOR} -> ${TAG_NAME}"
