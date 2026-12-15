@@ -19,12 +19,12 @@ runs:
   steps:
     - id: "setup-cache-installer"
       name: "Setup cache for installer"
-      uses: actions/cache@v4.2.3
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: installer.sh
         key: ${{ runner.os }}-rust-installer
     - id: "download-installer"
-      if: ${{ steps.restore-installer-from-cache.outputs.cache-hit != 'true' }}
+      if: ${{ steps.setup-cache-installer.outputs.cache-hit != 'true' }}
       name: "Download installer"
       shell: bash
       run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs > installer.sh
@@ -37,7 +37,7 @@ runs:
     - id: "setup-cache"
       if: ${{ inputs.cache == 'cargo' && hashFiles('**/Cargo.lock') != '' }}
       name: "Setup cache for Cargo"
-      uses: actions/cache@v4.2.3
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/bin/
